@@ -1,0 +1,16 @@
+#include <windows.h>
+
+1 ICON "app.ico"
+1 24 "app.manifest"
+
+2 DIALOGEX 0, 0, 252, 100
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_POPUP
+CAPTION "PZap shortcut"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Press a key with Ctrl, Alt or Shift, or use a function key.", -1, 12, 12, 228, 18
+    CONTROL "", 100, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 12, 33, 228, 20
+    PUSHBUTTON "Use default", 101, 12, 68, 64, 19
+    DEFPUSHBUTTON "Save", IDOK, 128, 68, 53, 19
+    PUSHBUTTON "Cancel", IDCANCEL, 187, 68, 53, 19
+END
