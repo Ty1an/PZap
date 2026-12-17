@@ -2,6 +2,10 @@
 
 A small Windows app for finding and ending a running process from the keyboard. Built in Rust with native Windows controls.
 
+<p align="center">
+  <img src="docs/pzap.png" width="612" alt="PZap showing seven fictional processes with PID, CPU and memory usage. RippleDeck.exe is selected.">
+</p>
+
 Press **Ctrl+Alt+K** by default to open the picker on the monitor under your pointer. Type part of a process name or a PID, check the highlighted row, and press **Enter**.
 
 > **Warning**
