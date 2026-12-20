@@ -2,7 +2,11 @@
 
 A keyboard launcher for Windows built in Rust. Find an app, do a calculation, adjust sound or stop a process from one search bar.
 
-Press **Ctrl+Alt+K** to open PZap on the monitor under your pointer. Use **↑ / ↓** to select a result, **Enter** to act and **Esc** to go back or close. Press **Ctrl+K** or type `>` to browse commands.
+**[Download PZap.exe for Windows x64](https://github.com/Ty1an/PZap/releases/latest/download/PZap.exe)** · [All releases](https://github.com/Ty1an/PZap/releases)
+
+Run the downloaded file and press **Ctrl+Alt+K** to toggle PZap. It opens over the active borderless fullscreen app. On the desktop it opens on the monitor under your pointer.
+
+Use **↑ / ↓** to select a result, **Enter** to act and **Esc** to go back or close. Press **Ctrl+K** or type `>` to browse commands.
 
 <p align="center">
   <img src="docs/home.png" width="680" alt="PZap with Search files selected, quick access to processes, calendar and volume, and three recent apps">

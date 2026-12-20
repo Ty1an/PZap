@@ -9,6 +9,7 @@ mod fonts;
 mod launcher;
 mod library;
 mod mixer;
+mod overlay;
 mod process;
 mod shortcut;
 mod startup;
@@ -48,6 +49,7 @@ enum Mode {
 #[derive(Default)]
 struct App {
     window: HWND,
+    overlay: overlay::Overlay,
     edit: HWND,
     list: HWND,
     data: RefCell<Processes>,
@@ -114,10 +116,12 @@ impl App {
     fn show(&self) {
         unsafe {
             if IsWindowVisible(self.window) != 0 {
-                SetForegroundWindow(self.window);
-                if matches!(self.mode.get(), Mode::Home | Mode::Zap | Mode::Files) {
-                    SetFocus(self.edit);
-                }
+                let focus = if matches!(self.mode.get(), Mode::Home | Mode::Zap | Mode::Files) {
+                    self.edit
+                } else {
+                    self.window
+                };
+                self.overlay.activate(self.window, focus);
                 return;
             }
             self.previous.set(desktop::Target::current());
@@ -130,15 +134,8 @@ impl App {
             {
                 self.scan_apps();
             }
-            let mut pt = POINT::default();
-            GetCursorPos(&mut pt);
-            let monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            GetMonitorInfoW(monitor, &mut info);
-            let area = info.rcWork;
+            self.overlay.begin();
+            let (monitor, area) = self.overlay.placement();
             let (mut dx, mut dy) = (96, 96);
             GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
             let (width, height) = (scaled(WIDTH, dx as i32), scaled(HEIGHT, dy as i32));
@@ -157,8 +154,7 @@ impl App {
             self.view.borrow().present(self);
             ShowWindow(self.window, SW_SHOW);
             self.paint_controls();
-            SetForegroundWindow(self.window);
-            SetFocus(self.edit);
+            self.overlay.activate(self.window, self.edit);
         }
     }
 
@@ -174,6 +170,7 @@ impl App {
     }
 
     fn hide(&self) {
+        self.overlay.stop(self.window);
         unsafe {
             KillTimer(self.window, 1);
             KillTimer(self.window, 2);
@@ -752,6 +749,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         match msg {
             OPEN | WM_HOTKEY | TRAY if IsWindowEnabled(hwnd) == 0 => return 0,
             OPEN => app.show(),
+            WM_TIMER if wp == overlay::CHECK_TIMER => {
+                app.overlay.check(hwnd, GetForegroundWindow())
+            }
             files::RESULTS if app.mode.get() == Mode::Files => app.file_results(),
             files::PREVIEW if app.mode.get() == Mode::Files => {
                 if app
