@@ -1,5 +1,5 @@
 use crate::{App, COUNT, FOOT, HEIGHT, Mode, ROW, TOP};
-use std::ptr::null;
+use std::{cell::RefCell, collections::HashMap, ptr::null, rc::Rc, time::Instant};
 use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
@@ -39,7 +39,7 @@ pub struct Channel {
     pub detail: String,
     pub level: u8,
     pub muted: bool,
-    pub icon: AppIcon,
+    pub icon: Rc<AppIcon>,
     control: Control,
 }
 
@@ -53,7 +53,7 @@ impl Channel {
             name,
             detail,
             control,
-            icon: AppIcon::default(),
+            icon: Rc::default(),
             level: 0,
             muted: false,
         };
@@ -153,7 +153,37 @@ fn product_name(path: &[u16]) -> Option<String> {
     }
 }
 
-fn app_info(pid: u32) -> Option<(String, AppIcon)> {
+// Share only display metadata. Always reopen the process and enumerate live
+// audio controls so PID reuse and changing sessions cannot redirect a slider.
+type Metadata = (String, Rc<AppIcon>);
+
+#[derive(Default)]
+struct MetadataCache {
+    entries: HashMap<Vec<u16>, (Instant, Metadata)>,
+}
+
+impl MetadataCache {
+    fn lookup(&mut self, path: &[u16], load: impl FnOnce() -> Metadata) -> Metadata {
+        if let Some((created, data)) = self.entries.get(path)
+            && created.elapsed().as_secs() < 60
+        {
+            return data.clone();
+        }
+        let data = load();
+        if self.entries.len() >= 32 {
+            self.entries.clear();
+        }
+        self.entries
+            .insert(path.to_vec(), (Instant::now(), data.clone()));
+        data
+    }
+}
+
+thread_local! {
+    static METADATA: RefCell<MetadataCache> = RefCell::default();
+}
+
+fn app_info(pid: u32) -> Option<Metadata> {
     use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::*};
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -167,29 +197,33 @@ fn app_info(pid: u32) -> Option<(String, AppIcon)> {
         if ok == 0 {
             return None;
         }
-        let mut icon = AppIcon::default();
-        // Skip remote executable paths so the mixer never waits on a network icon.
-        if path[1] == b':' as u16 && (size as usize) < path.len() {
-            PrivateExtractIconsW(
-                path.as_ptr(),
-                0,
-                48,
-                48,
-                &mut icon.0,
-                std::ptr::null_mut(),
-                1,
-                0,
-            );
-            if let Some(name) = product_name(&path) {
-                return Some((name, icon));
-            }
+        let file = path.get(..size as usize)?;
+        let fallback = || {
+            let path = String::from_utf16_lossy(file);
+            std::path::Path::new(&path)
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("App {pid}"))
+        };
+        if file.len() < 3 || file.len() == path.len() || file[1] != b':' as u16 {
+            return Some((fallback(), Rc::default()));
         }
-        let path = String::from_utf16_lossy(&path[..size as usize]);
-        let name = std::path::Path::new(&path)
-            .file_stem()?
-            .to_string_lossy()
-            .into_owned();
-        Some((name, icon))
+        Some(METADATA.with_borrow_mut(|cache| {
+            cache.lookup(file, || {
+                let mut icon = AppIcon::default();
+                PrivateExtractIconsW(
+                    path.as_ptr(),
+                    0,
+                    48,
+                    48,
+                    &mut icon.0,
+                    std::ptr::null_mut(),
+                    1,
+                    0,
+                );
+                (product_name(&path).unwrap_or_else(fallback), Rc::new(icon))
+            })
+        }))
     }
 }
 
@@ -200,12 +234,12 @@ fn session(control: IAudioSessionControl, output: &str) -> Result<Option<Channel
         }
         let info: IAudioSessionControl2 = control.cast()?;
         let (name, icon) = if info.IsSystemSoundsSession().0 == 0 {
-            ("System sounds".to_owned(), AppIcon::default())
+            ("System sounds".to_owned(), Rc::default())
         } else {
             let pid = info.GetProcessId()?;
             let label = info.GetDisplayName().map(take_string).unwrap_or_default();
             let (name, icon) =
-                app_info(pid).unwrap_or_else(|| (format!("App {pid}"), AppIcon::default()));
+                app_info(pid).unwrap_or_else(|| (format!("App {pid}"), Rc::default()));
             if !label.is_empty() && !label.starts_with('@') {
                 (label, icon)
             } else {
@@ -407,4 +441,21 @@ fn slider_clamps_even_when_dragged_outside_the_window() {
     assert_eq!(percent(-20, START, END), 0);
     assert_eq!(percent((START + END) / 2, START, END), 50);
     assert_eq!(percent(crate::WIDTH, START, END), 100);
+}
+
+#[test]
+fn metadata_is_shared_by_path_and_expires() {
+    let mut cache = MetadataCache::default();
+    let (_, first) = cache.lookup(&[1], || ("one".into(), Rc::default()));
+    let (_, again) = cache.lookup(&[1], || panic!("unexpected metadata load"));
+    assert!(Rc::ptr_eq(&first, &again));
+    cache.entries.get_mut([1u16].as_slice()).unwrap().0 -= std::time::Duration::from_secs(61);
+    assert_eq!(
+        cache.lookup(&[1], || ("updated".into(), Rc::default())).0,
+        "updated"
+    );
+    for i in 2..80 {
+        cache.lookup(&[i], || (i.to_string(), Rc::default()));
+        assert!(cache.entries.len() <= 32);
+    }
 }

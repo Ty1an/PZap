@@ -76,8 +76,70 @@ pub unsafe extern "system" fn search_hint(
     }
 }
 
+// One DIB per open panel. Reuse it for typing and drags, then release
+// its pixels (including previews) when the window closes.
+struct Frame {
+    dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u32,
+}
+
+impl Frame {
+    fn new(w: i32, h: i32) -> Option<Self> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let mut bits = null_mut();
+            let bitmap =
+                CreateDIBSection(null_mut(), &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bitmap.is_null() {
+                return None;
+            }
+            let dc = CreateCompatibleDC(null_mut());
+            if dc.is_null() {
+                DeleteObject(bitmap);
+                return None;
+            }
+            let old = SelectObject(dc, bitmap);
+
+            if old.is_null() {
+                DeleteDC(dc);
+                DeleteObject(bitmap);
+                return None;
+            }
+            Some(Self {
+                dc,
+                bitmap,
+                old,
+                bits: bits.cast(),
+            })
+        }
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            DeleteDC(self.dc);
+            DeleteObject(self.bitmap);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct View {
+    frame: Cell<Option<Frame>>,
     dpi: i32,
     glass: Vec<u32>,
     edit: HFONT,
@@ -106,12 +168,8 @@ impl Drop for View {
                     gp::GdipDeleteFont(font);
                 }
             }
-            for &icon in self.icons.values() {
-                if !icon.is_null() {
-                    DestroyIcon(icon);
-                }
-            }
         }
+        self.release_panel();
     }
 }
 
@@ -133,14 +191,31 @@ fn icon_for(id: Id) -> HICON {
 }
 
 impl View {
+    pub fn release_panel(&mut self) {
+        self.frame.set(None);
+        for (_, icon) in self.icons.drain() {
+            if !icon.is_null() {
+                unsafe {
+                    DestroyIcon(icon);
+                }
+            }
+        }
+    }
+
     pub fn px(&self, n: i32) -> i32 {
         scaled(n, self.dpi)
     }
 
     pub fn layout(&mut self, app: &App, dpi: i32) {
         unsafe {
+            // Keep DPI-dependent glass and fonts warm across tray toggles.
+            if self.dpi == dpi {
+                SendMessageW(app.edit, WM_SETFONT, self.edit as usize, 0);
+                return;
+            }
             let size = |em: f32| em * dpi as f32 / 96.0;
             let next = Self {
+                frame: Cell::default(),
                 dpi,
                 glass: backdrop::header(dpi),
                 edit: app.fonts.edit(scaled(18, dpi)),
@@ -165,33 +240,14 @@ impl View {
             return;
         }
         let (w, h) = (self.px(WIDTH), self.px(HEIGHT));
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
+        let Some(frame) = self.frame.take().or_else(|| Frame::new(w, h)) else {
+            return;
         };
         unsafe {
-            let mut bits = null_mut();
-            let bitmap =
-                CreateDIBSection(null_mut(), &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if bitmap.is_null() {
-                return;
-            }
-            let dc = CreateCompatibleDC(null_mut());
-            if dc.is_null() {
-                DeleteObject(bitmap);
-                return;
-            }
-            let old = SelectObject(dc, bitmap);
+            let dc = frame.dc;
             self.panel(dc, app);
             GdiFlush();
-            let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
+            let pixels = std::slice::from_raw_parts_mut(frame.bits, (w * h) as usize);
             // GDI leaves the high byte undefined. Convert the two background
             // paints to premultiplied BGRA and keep text and icons opaque.
             let alpha = SURFACE_ALPHA as u32;
@@ -200,27 +256,35 @@ impl View {
                 | channel(SURFACE & 255) << 16
                 | channel((SURFACE >> 8) & 255) << 8
                 | channel(SURFACE >> 16);
-            for (i, p) in pixels.iter_mut().enumerate() {
-                let rgb = *p & 0xffffff;
-                *p = if i < self.glass.len() && rgb == SMOKE {
-                    self.glass[i]
-                } else if rgb == SURFACE.swap_bytes() >> 8 {
-                    surface
+            let (header, body) = pixels.split_at_mut(self.glass.len());
+            for (p, &glass) in header.iter_mut().zip(&self.glass) {
+                *p = if *p & 0xffffff == SMOKE {
+                    glass
                 } else {
-                    rgb | 0xff000000
+                    *p | 0xff000000
                 };
             }
-            // Let the native list supply its own opacity. Keep alpha nonzero
-            // underneath it so Windows still dispatches clicks to the control.
+            // The child list supplies its own opacity. Keep alpha nonzero
+            // under it for clicks and skip converting that part of the surface.
+            let mut list = RECT::default();
             if GetWindowLongW(app.list, GWL_STYLE) as u32 & WS_VISIBLE != 0 {
-                let mut rect = RECT::default();
-                GetClientRect(app.list, &mut rect);
-                for line in pixels
-                    .chunks_exact_mut(w as usize)
-                    .skip(self.px(TOP) as usize)
-                    .take(rect.bottom as usize)
-                {
-                    line[..rect.right.min(w) as usize].fill(0x01000000);
+                GetClientRect(app.list, &mut list);
+            }
+            let top = self.px(TOP) - self.px(BANNER);
+            for (y, line) in body.chunks_exact_mut(w as usize).enumerate() {
+                let covered = if (top..top + list.bottom).contains(&(y as i32)) {
+                    list.right.min(w) as usize
+                } else {
+                    0
+                };
+                let (under, visible) = line.split_at_mut(covered);
+                under.fill(0x01000000);
+                for p in visible {
+                    *p = if *p & 0xffffff == SURFACE.swap_bytes() >> 8 {
+                        surface
+                    } else {
+                        *p | 0xff000000
+                    };
                 }
             }
             backdrop::round_corners(pixels, w, h, self.px(13));
@@ -241,9 +305,7 @@ impl View {
                 &blend,
                 ULW_ALPHA,
             );
-            SelectObject(dc, old);
-            DeleteDC(dc);
-            DeleteObject(bitmap);
+            self.frame.set(Some(frame));
         }
     }
 

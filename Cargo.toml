@@ -1,6 +1,6 @@
 [package]
 name = "pzap"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "A native Windows app launcher and process picker with fuzzy search"
 license = "Apache-2.0"

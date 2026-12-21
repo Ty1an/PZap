@@ -184,7 +184,7 @@ impl App {
         }
         *self.mixer.borrow_mut() = mixer::Mixer::default();
         self.browser.borrow_mut().take();
-        *self.view.borrow_mut() = View::default();
+        self.view.borrow_mut().release_panel();
         self.launcher.borrow_mut().clear_results();
         self.mode.set(Mode::Home);
     }
@@ -1004,7 +1004,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 
 fn main() {
+    use windows_sys::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+    };
     unsafe {
+        // This executable is self-contained. Resolve unqualified DLLs in System32.
+        if SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) == 0 {
+            MessageBoxW(
+                null_mut(),
+                w!("Windows could not set the library search path."),
+                w!("Startup error"),
+                MB_ICONERROR,
+            );
+            return;
+        }
         let instance = GetModuleHandleW(null());
         let class = w!("PZap.Picker");
         let tray_only =

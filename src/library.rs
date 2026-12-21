@@ -130,8 +130,12 @@ impl Choices {
         counts
     }
 
-    pub fn recency(&self, name: &str) -> Option<usize> {
-        self.0.iter().rev().position(|(_, app)| app == name)
+    pub fn recency(&self) -> std::collections::HashMap<&str, usize> {
+        let mut recent = std::collections::HashMap::with_capacity(self.0.len());
+        for (rank, (_, name)) in self.0.iter().rev().enumerate() {
+            recent.entry(name.as_str()).or_insert(rank);
+        }
+        recent
     }
 
     pub fn save(&self) -> io::Result<()> {

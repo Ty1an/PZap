@@ -572,47 +572,59 @@ impl Launcher {
     }
 
     fn rank_results(&mut self, q: &str, commands: bool) {
-        let pattern = Pattern::new(
-            q,
-            CaseMatching::Ignore,
-            Normalization::Smart,
-            AtomKind::Fuzzy,
-        );
-        let mut buf = Vec::new();
         let programs = if commands { &[][..] } else { self.index.list() };
-        let mut scores = vec![0; programs.len()];
-        for (i, program) in programs.iter().enumerate() {
-            if let Some(score) =
-                pattern.score(Utf32Str::new(&program.name, &mut buf), &mut self.matcher)
-            {
-                scores[i] = score;
-                let kind = if self.pins.contains(&program.name) {
-                    "Pinned"
-                } else if q.is_empty() && self.choices.recency(&program.name).is_some() {
-                    "Recent"
-                } else {
-                    "Application"
-                };
+        if q.is_empty() {
+            // Compute each history rank once instead of searching the rolling
+            // history twice per app on every open.
+            let recent = self.choices.recency();
+            self.hits.reserve(programs.len());
+            let mut order = Vec::with_capacity(programs.len());
+            for (i, program) in programs.iter().enumerate() {
+                let (kind, rank) =
+                    if let Some(pin) = self.pins.iter().position(|p| p == &program.name) {
+                        ("Pinned", (0, pin))
+                    } else if let Some(&rank) = recent.get(program.name.as_str()) {
+                        ("Recent", (2, rank))
+                    } else {
+                        ("Application", (3, 0))
+                    };
+                order.push(rank);
                 self.hits.push(Hit {
                     title: program.name.clone(),
                     kind,
                     action: Open(i),
                 });
             }
-        }
-        if q.is_empty() {
-            self.hits.sort_by_cached_key(|hit| match hit.action {
-                Open(_) if hit.kind == "Pinned" => (
-                    0,
-                    self.pins
-                        .iter()
-                        .position(|n| n == &hit.title)
-                        .unwrap_or_default(),
-                ),
-                Open(_) => (2, self.choices.recency(&hit.title).unwrap_or(usize::MAX)),
+            self.hits.sort_by_key(|hit| match hit.action {
+                Open(i) => order[i],
                 _ => (1, 0),
             });
         } else {
+            let pattern = Pattern::new(
+                q,
+                CaseMatching::Ignore,
+                Normalization::Smart,
+                AtomKind::Fuzzy,
+            );
+            let mut buf = Vec::new();
+            let mut scores = vec![0; programs.len()];
+            for (i, program) in programs.iter().enumerate() {
+                if let Some(score) =
+                    pattern.score(Utf32Str::new(&program.name, &mut buf), &mut self.matcher)
+                {
+                    scores[i] = score;
+                    let kind = if self.pins.contains(&program.name) {
+                        "Pinned"
+                    } else {
+                        "Application"
+                    };
+                    self.hits.push(Hit {
+                        title: program.name.clone(),
+                        kind,
+                        action: Open(i),
+                    });
+                }
+            }
             let counts = self.choices.counts(q);
             self.hits.sort_by_cached_key(|hit| {
                 if let Open(i) = hit.action {
@@ -661,6 +673,36 @@ mod tests {
             home.refresh_index(index(&[("Quokka", 2)]), "quokka", usize::MAX),
             None
         );
+    }
+
+    #[test]
+    fn home_keeps_pins_commands_recent_and_alphabetical_apps_in_order() {
+        let mut home = Launcher::default();
+        let _ = home.index.programs.set(
+            ["Alpha", "Beta", "Delta", "Echo", "Foxtrot"]
+                .into_iter()
+                .map(|name| crate::apps::Program {
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        home.pins.push("Delta".into());
+        for name in ["Echo", "Beta", "Echo"] {
+            home.choices.record("q", name);
+        }
+        home.search("");
+        assert_eq!(home.hits[0].kind, "Pinned");
+        assert!(home.hits[1..5].iter().all(|hit| hit.kind == "Command"));
+        assert_eq!(
+            home.hits[5..]
+                .iter()
+                .map(|h| h.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Echo", "Beta", "Alpha", "Foxtrot"]
+        );
+        home.search(">");
+        assert!(home.hits.iter().all(|hit| !matches!(hit.action, Open(_))));
     }
 
     #[test]

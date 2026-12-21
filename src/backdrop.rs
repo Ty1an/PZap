@@ -7,30 +7,43 @@ fn fade(t: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
-fn glow(d: f32) -> f32 {
-    (-d * d).exp()
+// One table per texture instead of three exponentials per device pixel.
+// Steps of 1/1024 keep the rounding error below a single alpha level.
+fn glow_table() -> impl Fn(f32) -> f32 {
+    let table: [f32; 4097] = std::array::from_fn(|i| {
+        let d = i as f32 / 1024.;
+        (-d * d).exp()
+    });
+    move |d| table[((d.abs() * 1024. + 0.5) as usize).min(4096)]
 }
 
 // The full-strength wave is a texture, never the final window opacity.
-fn pixels(dpi: i32) -> Vec<u32> {
+fn pixels(dpi: i32, start: i32, end: i32) -> Vec<u32> {
     let width = scaled(WIDTH, dpi);
     let height = scaled(BANNER, dpi);
     let scale = 96. / dpi as f32;
     let mut pixels = vec![0; (width * height) as usize];
+    let glow = glow_table();
+    let rows: Vec<_> = (0..height)
+        .map(|j| {
+            let y = j as f32 * scale * 104. / BANNER as f32;
+            let dy = (j as f32 * scale + 3.).rem_euclid(6.) - 3.;
+            (y, dy, fade((104. - y) / 10.))
+        })
+        .collect();
     let mut seed = 56u32;
-    for i in 0..width {
+    for i in start..end {
         let x = i as f32 * scale;
         let t = (x - 428.) / 100.;
         let edge = 60. - 26. * (t * 1.56 - 1.6).sin() - t * 7.;
         let fold = 37. + 29. * (t * 1.55 + 0.5).sin() + t * 6.;
         let dx = (x + 3.).rem_euclid(6.) - 3.;
-        for j in 0..height {
-            let y = j as f32 * scale * 104. / BANNER as f32;
-            let dy = (j as f32 * scale + 3.).rem_euclid(6.) - 3.;
+        let horizontal = 0.15 + 0.85 * fade((x - 100.) / 210.);
+        for (j, &(y, dy, vertical)) in rows.iter().enumerate() {
             let dot = fade((2.05 - (dx * dx + dy * dy).sqrt()) / scale + 0.5);
             let wave = glow((y - fold) / 23.);
             let ridge = glow((y - edge) / 16.);
-            let strength = (0.15 + 0.85 * fade((x - 100.) / 210.)) * fade((104. - y) / 10.);
+            let strength = horizontal * vertical;
             // Keep the smoke dense between dots, including across the wave crest.
             let pattern = strength * (0.09 + 0.62 * wave + 0.32 * ridge).min(1.);
             let smoke = 0.92 - 0.035 * strength * ridge;
@@ -40,22 +53,28 @@ fn pixels(dpi: i32) -> Vec<u32> {
             let shine = strength * (5. * ridge + 3. * glow((y - edge) / 4.))
                 + pattern * dot * (14. - 4. * dy);
             let gray = ((18. + noise) * alpha + shine).clamp(0., alpha * 255.) as u32;
-            pixels[(j * width + i) as usize] = (((alpha * 255.) as u32) << 24) | (gray * 0x10101);
+            pixels[j * width as usize + i as usize] =
+                (((alpha * 255.) as u32) << 24) | (gray * 0x10101);
         }
     }
     pixels
 }
 
 pub fn header(dpi: i32) -> Vec<u32> {
-    let mut texture = pixels(dpi);
+    let start = scaled(320, dpi);
+    let end = scaled(466, dpi);
+    let mut texture = pixels(dpi, start, end);
     let width = scaled(WIDTH, dpi) as usize;
     let height = scaled(BANNER, dpi) as f32;
     // Crossfade the premultiplied texture into dark glass. End the wave
     // before even the leftmost action (the file filter at x = 474).
     for (y, row) in texture.chunks_exact_mut(width).enumerate() {
         let smoke = 21.0 - 5.0 * y as f32 / height;
-        for (x, pixel) in row.iter_mut().enumerate() {
-            let x = x as f32 * 96.0 / dpi as f32;
+        let flat = (242 << 24) | ((smoke.round() as u32) * 0x10101);
+        row[..start as usize].fill(flat);
+        row[end as usize..].fill(flat);
+        for (i, pixel) in row[start as usize..end as usize].iter_mut().enumerate() {
+            let x = (start + i as i32) as f32 * 96.0 / dpi as f32;
             let weight = 0.12 * fade((x - 320.) / 90.) * fade((466. - x) / 36.);
             let blend =
                 |base: f32, wave: u32| (base + (wave as f32 - base) * weight).round() as u32;
@@ -102,7 +121,7 @@ fn corners_preserve_the_center_and_scale_all_channels() {
 #[test]
 fn dots_reveal_the_desktop_but_the_gaps_stay_smoky() {
     for dpi in [96, 120, 144, 192] {
-        let pixels = pixels(dpi);
+        let pixels = pixels(dpi, 0, scaled(WIDTH, dpi));
         let width = scaled(WIDTH, dpi);
         let alpha = |x| pixels[(scaled(36, dpi) * width + scaled(x, dpi)) as usize] >> 24;
         assert!(alpha(438) < 125);
@@ -113,7 +132,7 @@ fn dots_reveal_the_desktop_but_the_gaps_stay_smoky() {
 
 #[test]
 fn glass_is_neutral_and_premultiplied() {
-    let pixels = pixels(96);
+    let pixels = pixels(96, 0, WIDTH);
     assert!(pixels.iter().any(|p| p >> 24 < 95));
     for p in pixels {
         let gray = p & 255;

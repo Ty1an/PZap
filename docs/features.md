@@ -11,7 +11,7 @@ The first eight rows correspond to the base tools on [Raycast for Windows](https
 | Quicklinks | `quicklinks` | HTTP, HTTPS and Windows Settings links with optional search arguments |
 | Calculator | `what is 15% of 80?`, `10 km to mi`, `€120 x 4 - 28` | Live offline calculations and unit conversions. No live exchange rates |
 | Emoji and symbols | `:rocket`, `symbol infinity` | Search names and shortcodes, pin with Ctrl+D, add keywords with aliases. Compound emoji may show only the first glyph |
-| Hotkeys and aliases | `edit quicklinks` | Local shortcuts file for aliases and global key combinations. See the [syntax](../README.md#quicklinks-snippets-and-command-shortcuts) |
+| Hotkeys and aliases | `edit quicklinks` | Local shortcuts file for aliases and global key combinations. See the [syntax](guide.md#quicklinks-snippets-and-command-shortcuts) |
 | Window management | `left half`, `right half`, `center window`, `maximize window`, `restore window` | Acts on the previously active window. Fixed layouts |
 | Focus | `focus 25` | Local timer with a Windows tray notification. No site or app blocking |
 | Notes | `note Buy coffee`, `open notes` | One plain-text scratchpad edited in Notepad |
